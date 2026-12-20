@@ -1681,7 +1681,7 @@ wheels = [
 ]
 
 [[package]]
-name = "whyfail"
+name = "whyfail-dev"
 version = "0.3.0"
 source = { editable = "." }
 dependencies = [

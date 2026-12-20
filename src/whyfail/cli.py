@@ -148,7 +148,7 @@ def root(
     json: bool = typer.Option(False, "--json"),
 ):
     if show_version:
-        typer.echo(version("whyfail"))
+        typer.echo(version("whyfail-dev"))
         raise typer.Exit()
     if ctx.invoked_subcommand is None:
         execute("doctor", json, 5, "1.1.1.1", "", False, False, "", ai)

@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+- Package Whyfail as `whyfail-dev` on PyPI while preserving the `whyfail` command and import.
+
 - Capture trusted commands with `whyfail --` and route failures to focused checks. Successful commands skip diagnostics.
 - Recheck the private last failure with `whyfail verify`. Separate the environment diff from the authorized replay result.
 - Trace Git proxy origins, TLS trust paths and Python module locations across interpreters with `env --module`.

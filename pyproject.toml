@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "whyfail"
+name = "whyfail-dev"
 version = "0.3.0"
 description = "Evidence-based network, Python and GPU diagnostics for developers and AI assistants"
 readme = "README.md"
@@ -39,6 +39,9 @@ ignore = ["B008"]
 
 [tool.pytest.ini_options]
 markers = ["loopback: allow only local socket integration tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/whyfail"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/scripts", "/docs", "/skills", "/README.md", "/LICENSE", "/CHANGELOG.md", "/CONTRIBUTING.md", "/pyproject.toml", "/uv.lock", "/.python-version"]

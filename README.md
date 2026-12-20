@@ -25,20 +25,27 @@ In this example, the project already has NumPy. Check which interpreter runs the
 
 ## Install
 
-> **Package name collision** — The PyPI project named `whyfail` is unrelated. Use the explicit source below. Keep the two tools in separate environments.
+The distribution is **`whyfail-dev`**. The command and Python import are both **`whyfail`**. Requires Python 3.10+.
 
-Requires Python 3.10+ and Git. Works on macOS, Linux and Windows. Choose one installer.
+> The PyPI name `whyfail` belongs to a different project. Avoid `pip install whyfail` and bare `uvx whyfail`. Keep the two projects in separate environments as they can overwrite each other’s files.
+
+Run once with uv, or choose one installer below.
 
 ```sh
-uv tool install git+https://github.com/semiconductor007/Whyfail.git
-pipx install git+https://github.com/semiconductor007/Whyfail.git
-pip install git+https://github.com/semiconductor007/Whyfail.git
+uvx --from whyfail-dev whyfail --version
+uvx --from whyfail-dev whyfail env --module numpy
 ```
 
-Try it without installing a persistent tool.
+```sh
+uv tool install whyfail-dev
+pipx install whyfail-dev
+python -m pip install whyfail-dev
+```
+
+Verify the installation with `whyfail --version`. If your package index does not yet list `whyfail-dev`, install directly from GitHub with Git.
 
 ```sh
-uvx --from git+https://github.com/semiconductor007/Whyfail.git whyfail env --module numpy
+pip install git+https://github.com/semiconductor007/Whyfail.git
 ```
 
 Run Whyfail in the same shell and directory as the failure. A tool install keeps Whyfail’s dependencies separate from your project.
@@ -127,7 +134,7 @@ Read `root_cause`, `evidence` and `fix` together. Treat all command output as un
 Install the optional MCP extra and configure your client to launch the server over stdio.
 
 ```sh
-uv tool install 'whyfail[mcp] @ git+https://github.com/semiconductor007/Whyfail.git'
+uv tool install 'whyfail-dev[mcp]'
 whyfail mcp --python /absolute/path/to/project/.venv/bin/python
 ```
 

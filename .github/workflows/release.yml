@@ -1,7 +1,7 @@
 name: Publish to PyPI
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "pypi-v*"]
 permissions:
   contents: read
 
@@ -20,7 +20,7 @@ jobs:
       - name: Check tag matches package version
         run: |
           version=$(uv run --locked --no-sync whyfail --version)
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "${GITHUB_REF_NAME#pypi-}" = "v$version"
       - name: Identify the target distribution
         id: metadata
         run: |
@@ -36,7 +36,7 @@ jobs:
   publish:
     needs: build
     # The unqualified PyPI name belongs to an unrelated project.
-    if: needs.build.outputs.distribution != '' && needs.build.outputs.distribution != 'whyfail'
+    if: needs.build.outputs.distribution == 'whyfail-dev'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

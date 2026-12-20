@@ -79,7 +79,7 @@ def run(command, ctx, selected=None):
     summary["total"] = len(rows)
     return DiagnosticReport(
         command,
-        dict(ctx.system(), whyfail_version=version("whyfail")),
+        dict(ctx.system(), whyfail_version=version("whyfail-dev")),
         rows,
         summary,
         3 if counts["ERROR"] else int(bool(counts["FAIL"])),

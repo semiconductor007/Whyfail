@@ -8,4 +8,4 @@ For a bug, include the original failing command, OS, version, expected behavior 
 
 ## Release setup
 
-Configure a PyPI Trusted Publisher for this repository, workflow `release.yml` and the protected GitHub environment `pypi`. Require review of the release environment. A pushed `v*` tag triggers a build and tests. The tag must match the package version before the OIDC publishing job can run. Check the full CI matrix on that commit first. No PyPI token belongs in the repository.
+Configure a PyPI Trusted Publisher for `whyfail-dev` using this repository, workflow `release.yml` and the protected GitHub environment `pypi`. Require review of the release environment. A pushed `v*` tag triggers a build and tests. The initial PyPI release uses `pypi-v0.3.0` to preserve the existing GitHub release tag. The tag must match the package version before the OIDC publishing job can run. Check the full CI matrix on that commit first. No PyPI token belongs in the repository.
