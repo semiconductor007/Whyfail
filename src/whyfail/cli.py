@@ -1,10 +1,13 @@
 import ipaddress
+import json as jsonlib
 import math
 from importlib.metadata import version
+from pathlib import Path
 
 import typer
 
 from .core.context import context
+from .core.diff import compare
 from .core.runner import run
 from .renderers.json import serialize
 from .renderers.terminal import render
@@ -88,3 +91,49 @@ def root(
 
 def main():
     app()
+
+
+@app.command("diff")
+def diff_reports(
+    before: Path, after: Path, json: bool = typer.Option(False, "--json", "--ai")
+):
+    """Compare two full JSON reports and verify repairs."""
+    try:
+        delta = compare(*(jsonlib.loads(p.read_bytes()) for p in (before, after)))
+    except (ValueError, OSError, RecursionError) as exc:
+        raise typer.BadParameter(str(exc)) from None
+    if json:
+        typer.echo(jsonlib.dumps(delta, ensure_ascii=True))
+    else:
+        typer.echo("Whyfail diff · " + delta["verdict"])
+        if delta["context_changes"]:
+            typer.echo("Changed context: " + ", ".join(delta["context_changes"]))
+        for group in ("resolved", "new", "persistent", "unverified"):
+            typer.echo(f"{group} ({len(delta[group])})")
+            for item in delta[group]:
+                change = item.get("previous_status")
+                status = f"{change} -> {item['status']}" if change else item["status"]
+                line = f"{item['check_id']}  {item['issue_code'] or '-'}  {status}  {item.get('reason', '')}"
+                typer.echo("  " + line.strip().encode("unicode_escape").decode("ascii"))
+        typer.echo(delta["next_step"])
+    raise typer.Exit(delta["exit_code"])
+
+
+@app.command("mcp")
+def mcp_stdio(
+    python: str = typer.Option(
+        "", help="Trusted target interpreter, fixed at server startup."
+    ),
+):
+    """Serve diagnostic tools over local MCP stdio (requires the mcp extra)."""
+    from .mcp_server import create_server
+
+    try:
+        server = create_server(python)
+    except ModuleNotFoundError as exc:
+        if exc.name != "mcp":
+            raise
+        raise typer.BadParameter(
+            "Install Whyfail with the mcp extra, e.g. uv sync --extra mcp"
+        ) from None
+    server.run(transport="stdio")

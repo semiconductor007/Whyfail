@@ -7,8 +7,8 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
       - run: uv sync --locked
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
@@ -26,6 +26,9 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
       - run: uv run --locked --python ${{ matrix.python }} pytest -q --cov=whyfail --cov-fail-under=85
+      - name: Exercise MCP stdio and verify a disposable environment repair
+        if: matrix.python == '3.12'
+        run: uv run --locked --python 3.12 --extra mcp python scripts/mcp_smoke.py

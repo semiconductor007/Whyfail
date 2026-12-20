@@ -4,12 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "whyfail"
-version = "0.1.0"
+version = "0.2.0"
 description = "Evidence-based network, Python and GPU diagnostics for developers and AI assistants"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["typer>=0.16", "rich>=13.7"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
 
 [project.urls]
 Homepage = "https://github.com/semiconductor007/Whyfail"
