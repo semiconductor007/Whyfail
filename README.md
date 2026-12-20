@@ -65,6 +65,31 @@ Run `whyfail env --ai` or `whyfail net --ai` where the failure occurs. Share a r
 
 `--ai` keeps issues, referenced observations and skips. Use `--json` for all measurements, including healthy routes. Both modes emit a single JSON document even when a check fails. See the [report contract](docs/report-schema.md) and [agent workflow](docs/ai.md).
 
+## Verify a repair
+
+Capture two **full** reports from the same working directory, shell and target interpreter. A diagnosis can exit with code 1 and still write a useful report.
+
+```sh
+whyfail env --json > before.json
+# Apply one reviewed change.
+whyfail env --json > after.json
+whyfail diff before.json after.json
+whyfail diff before.json after.json --json
+```
+
+The comparison groups findings into `resolved`, `new`, `persistent` and `unverified`. A missing or skipped check cannot prove a repair. An interpreter change can be intentional, but it needs a new baseline. The diff exit code is 0 for clear checks, 1 for outstanding findings including warnings, 2 for invalid inputs and 3 for inconclusive comparisons. Rerun the original command even after a green diff.
+
+## Connect an MCP client
+
+Install the optional extra in a dedicated environment, then launch Whyfail from a trusted project through your client's stdio configuration.
+
+```sh
+uv tool install 'whyfail[mcp] @ git+https://github.com/semiconductor007/Whyfail.git'
+whyfail mcp --python /absolute/path/to/project/.venv/bin/python
+```
+
+The server waits for MCP messages on stdin. It provides three tools. `whyfail_diagnose` captures a snapshot, `whyfail_verify` repeats the checks after an approved change, and `whyfail_diff` compares full reports supplied by the client. There is no shell tool. See [client configuration and verification workflow](docs/ai.md#local-mcp-server) for a complete example.
+
 ## What gets checked
 
 | Area | Evidence |
@@ -86,7 +111,7 @@ Whyfail checks the target interpreter in a separate process. It looks at an expl
 - Endpoint time includes setup and time to the first HTTP status line. DNS timings include process startup for the system resolver and two queries for the reference resolver. Compare reachability first. The timeout applies to individual operations, not the total run.
 - Proxy URL credentials are omitted from observations. JSON shortens home paths. Review local paths, internal domains, IPs and commands before sharing. Restore redacted paths before executing a suggested command.
 
-## Exit codes
+## Diagnostic exit codes
 
 | Code | Meaning |
 | --- | --- |

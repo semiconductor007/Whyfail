@@ -31,25 +31,40 @@ git -c http.https://github.com.proxy=http://127.0.0.1:7890 ls-remote https://git
 
 This example uses fictional ports. Check the effective configuration and local policy before making persistent edits. A successful override leaves the original Git configuration unchanged. Rerun the original command without an override after the durable fix.
 
-## Compare reports
+## Local MCP server
 
-Save two full reports locally. Preserve their JSON even when Whyfail exits with 1 or 3. Use the same Python and DNS arguments each time.
+For development use `uv sync --locked --extra mcp`. Use absolute paths to the installed Whyfail executable and the interpreter under diagnosis. The two may be in different environments. Configure the client to start the server in the trusted project directory. A sample stdio client configuration follows.
 
-```sh
-whyfail env --json > before.json
-# Apply one reviewed change.
-whyfail env --json > after.json
-python - <<'PY'
-import json
-def findings(path):
-    with open(path, encoding="utf-8") as f:
-        report = json.load(f)
-    return {(r["check_id"], r["issue_code"]) for r in report["results"] if r["issue_code"]}
-before, after = map(findings, ["before.json", "after.json"])
-print("Gone", sorted(before - after))
-print("New", sorted(after - before))
-print("Still present", sorted(before & after))
-PY
+```json
+{
+  "mcpServers": {
+    "whyfail": {
+      "command": "/absolute/path/to/whyfail/.venv/bin/whyfail",
+      "args": ["mcp", "--python", "/absolute/path/to/project/.venv/bin/python"]
+    }
+  }
+}
 ```
 
-A missing finding can also mean a probe was skipped. Review the summary and rerun the workload.
+For clients using TOML, the equivalent launch settings are
+
+```toml
+[mcp_servers.whyfail]
+command = "/absolute/path/to/whyfail/.venv/bin/whyfail"
+args = ["mcp", "--python", "/absolute/path/to/project/.venv/bin/python"]
+```
+
+On Windows use the executables under `.venv\Scripts`. Escape backslashes in JSON. The MCP client receives diagnostic values including paths and network addresses. Review client sharing policies before use. Select only interpreters and projects you trust because imports and local programs can run code.
+
+### Agent instructions
+
+1. Call `whyfail_diagnose` with `{"command":"env"}` for Python or GPU problems. Use `net` or `doctor` only when external requests are permitted. Save the returned `snapshot_id`.
+2. Use the compact report's priority and evidence links to propose one conditional change. Ask for approval when needed. Perform authorized changes outside the Whyfail server.
+3. Call `whyfail_verify` with `{"snapshot_id":"<saved ID>"}`. Inspect the returned `delta` alongside the current `report`. A fresh snapshot ID is included for the next iteration.
+4. If a check is unverified, obtain the missing evidence. If a regression appeared, investigate or roll back. Only claim success once the original workload also succeeds.
+
+Each server process holds the latest 16 full snapshots in memory. They expire on eviction or restart. No tool takes a shell command, filesystem path or alternate executable from the model. Environment changes in a separate shell do not update the running server. For those changes, use the file workflow below.
+
+## Compare reports across sessions
+
+Run `whyfail net --json > before.json` in the failing shell. Make one approved change and capture `after.json` with the same command and options. Run `whyfail diff before.json after.json --json`, or pass both parsed full objects to `whyfail_diff` as `before` and `after`. Partial `--ai` reports are rejected. Read the [comparison contract](report-schema.md#comparison-results) before using exit codes in automation.
