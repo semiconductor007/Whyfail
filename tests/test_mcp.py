@@ -16,7 +16,9 @@ from whyfail.mcp_server import Session, create_server
 
 @pytest.fixture(scope="module")
 def event_loop_local():
-    loop = asyncio.new_event_loop()
+    # The Windows proactor checks socket.socket at runtime. The offline
+    # fixture replaces that type, which can prevent worker wakeups.
+    loop = asyncio.SelectorEventLoop()
     yield loop
     loop.close()
 
@@ -69,7 +71,7 @@ def test_tools(event_loop_local):
     with patch.dict(
         REGISTRY, {"env.python": lambda c: [R("env.python", "PASS", "ok")]}, clear=True
     ):
-        event_loop_local.run_until_complete(check())
+        event_loop_local.run_until_complete(asyncio.wait_for(check(), timeout=45))
 
 
 def test_cli_mcp(monkeypatch):
