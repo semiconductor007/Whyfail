@@ -156,3 +156,11 @@ def test_cycle(ctx):
     with patch.dict(REGISTRY, {"env.sample": lambda ctx: rows}, clear=True):
         data = json.loads(serialize(run("env", ctx), True))
     assert len(data["results"]) == 3
+
+
+def test_no_home_directory(ctx):
+    from whyfail.remediation.catalog import resolve
+
+    with patch("pathlib.Path.home", side_effect=RuntimeError):
+        assert clean(r"C:\Users\Alice\project") == r"~\project"
+        assert resolve(R("env.pip", "WARN", "", {}, "ENV_PIP_MISMATCH"), ctx).commands

@@ -1,7 +1,7 @@
 import shlex
-from pathlib import Path
 
 from whyfail.core.models import Remediation
+from whyfail.utils.redaction import home_directory
 
 
 def quote(value, shell):
@@ -99,9 +99,9 @@ def resolve(r, ctx):
                 ["where.exe python"],
                 "whyfail env --shell powershell",
             )
-        home = str(Path.home())
+        home = home_directory()
         arg = quote(target, shell)
-        if target.startswith(home + "/") or target.startswith(home + chr(92)):
+        if home and target.startswith((home + "/", home + chr(92))):
             tail = target[len(home) :]
             if shell == "posix":
                 arg = '"$HOME"' + quote(tail, shell)

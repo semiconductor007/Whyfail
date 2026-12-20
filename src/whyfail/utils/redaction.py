@@ -2,6 +2,13 @@ import re
 from pathlib import Path
 
 
+def home_directory() -> str | None:
+    try:
+        return str(Path.home())
+    except (RuntimeError, OSError):
+        return None
+
+
 def clean(value):
     if isinstance(value, dict):
         return {k: clean(v) for k, v in value.items()}
@@ -14,4 +21,7 @@ def clean(value):
         r"(?i)(token|password|api_key|authorization)([=: ]+)[^\n]+", r"\1\2***", value
     )
     value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
-    return value.replace(str(Path.home()), "~")
+    home = home_directory()
+    if home:
+        return value.replace(home, "~")
+    return re.sub(r"(?i)[a-z]:[\\/]users[\\/][^\\/]+", "~", value)
