@@ -25,6 +25,8 @@ In this example, the project already has NumPy. Check which interpreter runs the
 
 ## Install
 
+> **Package name collision** — The PyPI project named `whyfail` is unrelated. Use the explicit source below. Keep the two tools in separate environments.
+
 Requires Python 3.10+ and Git. Works on macOS, Linux and Windows. Choose one installer.
 
 ```sh
@@ -71,8 +73,6 @@ Verify · whyfail verify
 ```
 
 Check whether that proxy should still be running. If the setting is stale, back up the indicated file and correct the matching entry. Git config output can contain credentials.
-
-Once Whyfail is available on PyPI, the equivalent one-off invocation will be `uvx whyfail -- git push`. The Git-based install above works directly from this repository.
 
 ## Verify a fix
 
