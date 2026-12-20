@@ -10,6 +10,12 @@ class Remediation:
     commands: list[str]
     verify: str
     modifies_environment: bool = False
+    risk_level: Literal[
+        "read_only", "session_only", "project_local", "user_global", "system_wide"
+    ] = "read_only"
+    scope: Literal["command", "shell", "project", "user", "system"] = "command"
+    requires_approval: bool = False
+    rollback: list[str] = field(default_factory=list)
 
 
 @dataclass

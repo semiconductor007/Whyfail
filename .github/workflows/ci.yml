@@ -10,9 +10,11 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked
+      - run: uvx ty==1.5.0 check src/whyfail/core
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv build
+      - run: uv run --locked --no-sync python scripts/check_dist.py
       - run: |
           uv venv .smoke
           uv pip install --python .smoke/bin/python dist/*.whl
@@ -28,7 +30,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv run --locked --python ${{ matrix.python }} pytest -q --cov=whyfail --cov-fail-under=85
+      - run: uv run --locked --python ${{ matrix.python }} --extra mcp pytest -q --cov=whyfail --cov-fail-under=90
       - name: Exercise MCP stdio and verify a disposable environment repair
-        if: matrix.python == '3.12'
-        run: uv run --locked --python 3.12 --extra mcp python scripts/mcp_smoke.py
+        run: uv run --locked --python ${{ matrix.python }} --extra mcp python scripts/mcp_smoke.py

@@ -1,5 +1,6 @@
 """Compare complete reports without treating missing evidence as a repair."""
 
+import ipaddress
 from typing import get_args
 
 from .models import Status
@@ -51,15 +52,69 @@ def confirmed(old, items):
     current = items.get(key, {})
     if old["status"] == "ERROR":
         return False
+    if key == "env.broken" and not current:
+        py = items.get("env.python", {})
+        virtual = items.get("env.virtual", {})
+        return (
+            py.get("status") == "PASS"
+            and virtual.get("status") == "INFO"
+            and virtual["details"].get("venv") is True
+        )
     if current.get("status") == "PASS":
         return True
     if current.get("status") == "INFO":
+        if key == "env.pip":
+            return (
+                current["details"].get("uv_venv")
+                and current["details"].get("uv_available")
+                and current["details"].get("target_has_pip") is False
+            )
         return key in ("env.virtual", "env.apple", "env.torch")
+    if not current and key.startswith("net.proxy."):
+        base = key.removesuffix(".conflict")
+        if base != key and base in items:
+            return items[base]["status"] == "PASS"
+        if base == "net.proxy.git":
+            return (
+                items.get(
+                    "net.endpoint." + old["details"].get("host", "github.com"), {}
+                ).get("status")
+                == "PASS"
+                and items.get(
+                    "diagnosis." + old["details"].get("host", "github.com"), {}
+                ).get("status")
+                not in ACTIONABLE
+            )
+        if base != key or base in (
+            "net.proxy.https",
+            "net.proxy.http",
+            "net.proxy.all",
+        ):
+            endpoints = [v for k, v in items.items() if k.startswith("net.endpoint.")]
+            return (
+                bool(endpoints)
+                and all(v["status"] == "PASS" for v in endpoints)
+                and not any(
+                    v["status"] in ACTIONABLE
+                    for k, v in items.items()
+                    if k.startswith("diagnosis.")
+                )
+            )
     if current or not key.startswith("diagnosis."):
         return False
     code = old["issue_code"]
     if code.startswith("GPU_"):
         torch = items.get("env.torch", {})
+        if code == "GPU_CUDA_ARCH_UNSUPPORTED":
+            from whyfail.diagnosis.environment import supports
+
+            info = torch.get("details", {})
+            caps = info.get("device_capabilities")
+            arches = info.get("arch_list")
+            if not caps or not arches or len(caps) != info.get("devices", len(caps)):
+                return False
+            if not all(supports(cap, arches) for cap in caps):
+                return False
         backend = "mps_available" if code.startswith("GPU_MPS") else "available"
         return (
             torch.get("status") in ("PASS", "INFO")
@@ -77,6 +132,22 @@ def confirmed(old, items):
             record = result["details"].get(name)
             if not isinstance(record, dict) or not record.get("addresses"):
                 return False
+        if code in ("NET_DNS_FAKE_IP_ROUTING", "NET_DNS_SUSPICIOUS_IP"):
+            direct = endpoint["details"].get("direct")
+            if not isinstance(direct, dict) or direct.get("ok") is not True:
+                return False
+            for value in result["details"]["system"]["addresses"]:
+                try:
+                    ip = ipaddress.ip_address(value)
+                except ValueError:
+                    continue
+                if (
+                    ip.is_global
+                    and not ip.is_multicast
+                    and ip not in ipaddress.ip_network("198.18.0.0/15")
+                ):
+                    return True
+            return False
     return True
 
 
@@ -86,9 +157,27 @@ def compare(before: dict, after: dict) -> dict:
         raise ValueError("Compare reports from the same command")
     keys = ["os", "architecture"]
     if before["command"] != "net":
-        keys.append("target_python")
+        previous = left.get("env.python", {})
+        installed = (
+            before["system"].get("target_python") is None
+            and previous.get("issue_code") == "ENV_PYTHON_NOT_FOUND"
+            and previous["status"] == "FAIL"
+            and right.get("env.python", {}).get("status") == "PASS"
+        )
+        if not installed:
+            keys.append("target_python")
     changed = [k for k in keys if before["system"].get(k) != after["system"].get(k)]
+    a, b = before["system"].get("cwd_hash"), after["system"].get("cwd_hash")
+    if a and b and a != b:
+        changed.append("cwd")
     if before["command"] != "net":
+        if (
+            "env.module" in left
+            and "env.module" in right
+            and left["env.module"]["details"].get("module")
+            != right["env.module"]["details"].get("module")
+        ):
+            changed.append("module")
 
         def prefix(rows):
             details = rows.get("env.python", {}).get("details", {})
@@ -111,7 +200,7 @@ def compare(before: dict, after: dict) -> dict:
     def issue(row):
         return {
             "check_id": row["check_id"],
-            "issue_code": row["issue_code"],
+            "issue_code": row.get("issue_code"),
             "status": row["status"],
         }
 
@@ -140,9 +229,19 @@ def compare(before: dict, after: dict) -> dict:
             old.get("status") in ACTIONABLE
             and old.get("issue_code") == new["issue_code"]
         )
+        severity = {"WARN": 1, "FAIL": 2, "ERROR": 3}
+        change = "new"
+        if same:
+            diff = severity[new["status"]] - severity[old["status"]]
+            change = "degraded" if diff > 0 else "improved" if diff < 0 else "unchanged"
+        elif old.get("status") in ACTIONABLE:
+            change = "shifted"
         groups["persistent" if same else "new"].append(
-            {**issue(new), "previous_status": old.get("status")}
+            {**issue(new), "previous_status": old.get("status"), "change": change}
         )
+    regression = any(i["status"] in ("FAIL", "ERROR") for i in groups["new"]) or any(
+        i["change"] == "degraded" for i in groups["persistent"]
+    )
     incomplete = (
         changed
         or groups["unverified"]
@@ -150,7 +249,9 @@ def compare(before: dict, after: dict) -> dict:
     )
     pending = groups["persistent"] or groups["new"]
     verdict = (
-        "inconclusive"
+        "regression"
+        if regression
+        else "inconclusive"
         if incomplete
         else "issues_remain"
         if pending
@@ -164,8 +265,10 @@ def compare(before: dict, after: dict) -> dict:
         "verdict": verdict,
         "context_changes": changed,
         **groups,
-        "exit_code": 3 if incomplete else 1 if pending else 0,
-        "next_step": "Restore comparable context and rerun skipped or missing probes."
+        "exit_code": 1 if regression else 3 if incomplete else 1 if pending else 0,
+        "next_step": "Investigate new or worsened failures before further repairs."
+        if regression
+        else "Restore comparable context and rerun skipped or missing probes."
         if incomplete
         else "Inspect current findings and their evidence before another repair."
         if pending

@@ -1,42 +1,95 @@
-import ipaddress
 import json as jsonlib
 import math
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
 import typer
+from typer.core import TyperGroup
 
-from .core.context import context
+from .checks.environment.modules import NAME
+from .core import triage
+from .core.context import context, validate_options
 from .core.diff import compare
 from .core.runner import run
+from .core.snapshots import SnapshotStore
 from .renderers.json import serialize
-from .renderers.terminal import render
+from .renderers.terminal import card, render
+
+
+class CommandGroup(TyperGroup):
+    def parse_args(self, ctx, args):
+        if "--" in args:
+            split = args.index("--")
+            options = args[:split]
+            if not any(
+                x in ("env", "net", "doctor", "diff", "verify", "mcp", "_capture")
+                for x in options
+            ):
+                child = args[split + 1 :]
+                if (
+                    len(child) > 1
+                    and child[-1] in ("--ai", "--json")
+                    and not set(options).intersection(("--ai", "--json"))
+                ):
+                    options.append(child.pop())
+                args = ["_capture", *options, "--", *child]
+        return super().parse_args(ctx, args)
+
 
 app = typer.Typer(
+    cls=CommandGroup,
     add_completion=False,
-    help="Diagnose network, Python and GPU failures. Defaults to doctor.",
+    help="Diagnose network, Python and GPU failures. Defaults to doctor. Use whyfail [--ai] [--cmd-timeout 30] -- COMMAND ... to execute and diagnose a trusted command.",
 )
 
 
-def execute(command, json, timeout, dns, python, verbose, no_color, shell, ai=False):
+def execute(
+    command,
+    json,
+    timeout,
+    dns,
+    python,
+    verbose,
+    no_color,
+    shell,
+    ai=False,
+    save=False,
+    module="",
+):
     try:
-        if "%" in dns:
-            raise ValueError
-        ipaddress.ip_address(dns)
-    except ValueError:
-        raise typer.BadParameter("Expected DNS server IP") from None
-    if not math.isfinite(timeout):
-        raise typer.BadParameter("Expected finite timeout")
+        validate_options(dns, timeout)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
     ctx = context(python, timeout, dns)
     if shell:
         if shell not in ("posix", "fish", "powershell", "cmd"):
             raise typer.BadParameter("Unsupported shell")
         ctx.shell = shell
+    if module and (command != "env" or not NAME.fullmatch(module)):
+        raise typer.BadParameter("Use env --module with a Python module name")
+    ctx.module = module
     report = run(command, ctx)
+    meta = {}
+    if save:
+        key, storage = SnapshotStore().save(jsonlib.loads(serialize(report)))
+        meta = dict(snapshot_id=key, snapshot_storage=storage)
+        if storage == "memory":
+            typer.echo(
+                "Warning: snapshot storage unavailable. This CLI snapshot expires at exit.",
+                err=True,
+            )
     if json or ai:
-        typer.echo(serialize(report, compact=ai))
+        payload = serialize(report, compact=ai)
+        typer.echo(
+            jsonlib.dumps({**jsonlib.loads(payload), **meta}, separators=(",", ":"))
+            if save
+            else payload
+        )
     else:
         render(report, verbose, no_color)
+        if save:
+            typer.echo("Snapshot " + key + " (" + storage + ")")
     raise typer.Exit(report.exit_code)
 
 
@@ -49,13 +102,27 @@ def entry(command):
         verbose: bool = typer.Option(False, "--verbose", "-v"),
         no_color: bool = typer.Option(False, "--no-color"),
         shell: str = "",
+        module: str = typer.Option("", hidden=command != "env"),
+        save: bool = typer.Option(False, "--save"),
         ai: bool = typer.Option(
             False,
             "--ai",
             help="Compact evidence and remediation JSON for AI assistants",
         ),
     ):
-        execute(command, json, timeout, dns, python, verbose, no_color, shell, ai)
+        execute(
+            command,
+            json,
+            timeout,
+            dns,
+            python,
+            verbose,
+            no_color,
+            shell,
+            ai,
+            save,
+            module,
+        )
 
     return diagnose
 
@@ -137,3 +204,73 @@ def mcp_stdio(
             "Install Whyfail with the mcp extra, e.g. uv sync --extra mcp"
         ) from None
     server.run(transport="stdio")
+
+
+def output(data, structured, no_color):
+    if structured:
+        typer.echo(jsonlib.dumps(data, ensure_ascii=True))
+    else:
+        card(data, no_color)
+    raise typer.Exit(data["exit_code"])
+
+
+@app.command("_capture", hidden=True)
+def capture_command(
+    argv: list[str] = typer.Argument(...),
+    cmd_timeout: float = typer.Option(30.0, min=0.1, max=86400),
+    ai: bool = typer.Option(False, "--ai"),
+    json: bool = typer.Option(False, "--json"),
+    no_color: bool = typer.Option(False, "--no-color"),
+):
+    if not math.isfinite(cmd_timeout):
+        raise typer.BadParameter("Invalid timeout")
+    output(triage.triage(argv, cmd_timeout, ai), ai or json, no_color)
+
+
+@app.command("verify")
+def verify_command(
+    no_rerun: bool = typer.Option(
+        False, "--no-rerun", help="Only recheck environment evidence."
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="Authorize replay of the saved command, including any side effects.",
+    ),
+    ai: bool = typer.Option(False, "--ai"),
+    json: bool = typer.Option(False, "--json"),
+    no_color: bool = typer.Option(False, "--no-color"),
+):
+    """Check the last failure in this directory. Replay may have side effects."""
+    structured = ai or json
+
+    def approve(command):
+        return yes or (
+            not structured
+            and sys.stdin.isatty()
+            and typer.confirm(
+                "Rerun " + command + "? This can repeat side effects", default=False
+            )
+        )
+
+    try:
+        data = triage.verify(no_rerun, approve, ai)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+    ) as exc:
+        message = (
+            str(exc)
+            if type(exc) is ValueError
+            else "Invalid or unreadable last_run.json"
+        )
+        typer.echo(
+            jsonlib.dumps(dict(error=message, exit_code=3)) if structured else message
+        )
+        raise typer.Exit(3) from None
+    output(data, structured, no_color)

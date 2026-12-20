@@ -1,4 +1,4 @@
-# Whyfail 0.1.0 发布文案草稿
+# Whyfail 0.2.1 发布文案草稿
 
 以下内容供仓库公开代码后使用。发布前从公开地址试装一次，确认 CI 徽章和链接可用。
 
@@ -23,6 +23,8 @@ whyfail net
 whyfail env
 whyfail doctor --ai
 ```
+
+修复前后各跑一次 `whyfail env --json`，保存为 before.json 和 after.json，然后用 `whyfail diff before.json after.json` 对比。MCP 客户端还能用快照 ID 做同样的复查。
 
 前两个命令分别查网络和开发环境。第三个给 AI 一份精简 JSON，保留问题、相关证据、建议适用的条件，以及修完怎么复查。比如 Git 单独配置的端口连不上，普通 HTTPS 成功这条记录也会留下来，帮助排除整个站点不可达的猜测。
 
@@ -55,6 +57,8 @@ A failed request was only half the story. The successful request helped narrow d
 Run `whyfail net` to compare direct and proxied connections, DNS answers and Git’s GitHub proxy. Run `whyfail env` to compare PATH pip with the target interpreter and inspect CUDA or MPS availability.
 
 `whyfail doctor --ai` keeps findings and their supporting observations, including relevant successes. Each actionable finding has a condition, commands to consider and a way to verify the result. You can read it yourself or share a reviewed copy with a coding assistant.
+
+Use `whyfail diff` to check a repair or compare two local snapshot IDs with an MCP client.
 
 **Who it’s for**
 

@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from whyfail.config import ENDPOINTS
 from whyfail.core.models import CheckResult as R
@@ -6,11 +6,21 @@ from whyfail.probes.dns import resolve
 
 
 def check(ctx):
-    with ThreadPoolExecutor(10) as pool:
+    pool = ThreadPoolExecutor(10)
+    try:
         jobs = {
             (h, k): pool.submit(resolve, h, s, ctx.timeout)
-            for h in ENDPOINTS
+            for h in (ctx.hosts or ENDPOINTS)
             for k, s in (("system", None), ("public", ctx.dns))
+        }
+        done, _ = wait(jobs.values(), timeout=ctx.timeout + 2)
+        fallback = {
+            "stage": "timeout",
+            "ok": False,
+            "error": "TimeoutError",
+            "ms": (ctx.timeout + 2) * 1000,
+            "addresses": [],
+            "errors": ["TimeoutError"],
         }
         return [
             R(
@@ -19,8 +29,14 @@ def check(ctx):
                 h,
                 {
                     "server": ctx.dns,
-                    **{k: jobs[h, k].result() for k in ("system", "public")},
+                    **{
+                        k: jobs[h, k].result() if jobs[h, k] in done else fallback
+                        for k in ("system", "public")
+                    },
                 },
             )
-            for h in ENDPOINTS
+            for h in (ctx.hosts or ENDPOINTS)
         ]
+
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)

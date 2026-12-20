@@ -9,9 +9,18 @@ import time
 from .process import run
 
 
-def read_exact(sock, n):
+def remaining(deadline):
+    left = deadline - time.perf_counter()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+def read_exact(sock, n, deadline=None):
     data = bytearray()
     while len(data) < n:
+        if deadline is not None:
+            sock.settimeout(remaining(deadline))
         b = sock.recv(n - len(data))
         if not b:
             raise EOFError
@@ -20,16 +29,22 @@ def read_exact(sock, n):
 
 
 def skip_name(buf, i):
-    while buf[i]:
+    while 0 <= i < len(buf):
+        if not buf[i]:
+            return i + 1
         if buf[i] & 192 == 192:
+            if i + 1 >= len(buf) or ((buf[i] & 63) << 8) + buf[i + 1] >= i:
+                raise ValueError
             return i + 2
         if buf[i] > 63:
             raise ValueError
         i += 1 + buf[i]
-    return i + 1
+    raise ValueError
 
 
-def query(host, server, qtype, timeout):
+def query(host, server, qtype, timeout, port: int = 53):
+    deadline = time.perf_counter() + timeout
+    host = host.rstrip(".").lower()
     ident = secrets.token_bytes(2)
     question = (
         b"".join(bytes([len(s)]) + s.encode() for s in host.split("."))
@@ -40,14 +55,17 @@ def query(host, server, qtype, timeout):
     family = socket.AF_INET6 if ":" in server else socket.AF_INET
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
         with socket.socket(family, kind) as sock:
-            sock.settimeout(timeout)
-            sock.connect((server, 53))
+            sock.settimeout(remaining(deadline))
+            sock.connect((server, port))
+            sock.settimeout(remaining(deadline))
             if kind == socket.SOCK_DGRAM:
                 sock.send(packet)
                 buf = sock.recv(4096)
             else:
                 sock.sendall(struct.pack("!H", len(packet)) + packet)
-                buf = read_exact(sock, int.from_bytes(read_exact(sock, 2), "big"))
+                buf = read_exact(
+                    sock, int.from_bytes(read_exact(sock, 2, deadline), "big"), deadline
+                )
         flags, qd, count = struct.unpack_from("!HHH", buf, 2)
         if (
             buf[:2] != ident
@@ -81,7 +99,9 @@ def resolve(host, server, timeout):
     if server:
         for t in (1, 28):
             try:
-                result["addresses"].extend(query(host, server, t, timeout))
+                result["addresses"].extend(
+                    query(host, server, t, remaining(start + timeout))
+                )
             except (OSError, ValueError, struct.error, IndexError, EOFError) as e:
                 result["errors"].append(
                     str(e) if str(e).startswith("DNS RCODE") else type(e).__name__

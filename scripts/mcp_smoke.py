@@ -1,6 +1,9 @@
 """Exercise real MCP stdio and a reversible repair inside a disposable project."""
 
 import asyncio
+import json
+import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -17,6 +20,7 @@ async def smoke(root):
         args=["-m", "whyfail", "mcp", "--python", sys.executable],
         cwd=root,
         env={
+            "WHYFAIL_SNAPSHOT_DIR": str(root / "snapshots"),
             "PATH": str(Path(sys.executable).parent),
             "VIRTUAL_ENV": sys.prefix,
             "CONDA_PREFIX": "",
@@ -33,6 +37,8 @@ async def smoke(root):
             "whyfail_diagnose",
             "whyfail_verify",
             "whyfail_diff",
+            "whyfail_inspect_snapshot",
+            "whyfail_diff_snapshots",
         }
 
         async def call(name, **args):
@@ -46,6 +52,39 @@ async def smoke(root):
         current = await call("whyfail_verify", snapshot_id=baseline["snapshot_id"])
         assert current["delta"]["verdict"] == "checks_passed", current["delta"]
         assert current["delta"]["resolved"][0]["issue_code"] == "ENV_VENV_MISMATCH"
+        cli = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "whyfail",
+                "env",
+                "--python",
+                sys.executable,
+                "--ai",
+                "--save",
+            ],
+            cwd=root,
+            env={**os.environ, **params.env},
+            capture_output=True,
+            check=True,
+            timeout=20,
+        )
+        key = json.loads(cli.stdout)["snapshot_id"]
+        inspected = await call(
+            "whyfail_inspect_snapshot", snapshot_id=key, check_ids=["env.python"]
+        )
+        assert (
+            inspected["system"]["env_source"] == "cli_process"
+            and len(inspected["results"]) == 1
+        )
+        comparison = await call(
+            "whyfail_diff_snapshots",
+            before_snapshot_id=baseline["snapshot_id"],
+            after_snapshot_id=key,
+        )
+        assert comparison["verdict"] == "checks_passed"
+        resource = await client.read_resource(f"whyfail://snapshots/{key}")
+        assert json.loads(resource.contents[0].text)["command"] == "env"
         report = dict(
             schema_version="1.0",
             command="env",

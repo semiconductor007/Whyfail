@@ -1,3 +1,4 @@
+import re
 import sys
 from dataclasses import asdict
 
@@ -72,10 +73,49 @@ def render(report, verbose, no_color):
         if r.remediation:
             fix = r.remediation
             c.print(r.issue_code + " · " + r.check_id, style="bold")
-            c.print(fix.condition)
+            c.print(clean(fix.condition))
             for cmd in dict.fromkeys([*fix.commands, fix.verify]):
-                c.print("  " + cmd, style="green", soft_wrap=True)
+                c.print("  " + clean(cmd), style="green", soft_wrap=True)
     c.print(
         "  ".join(f"{n} {k}" for k, n in report.summary.items() if n)
         + f"  {report.duration_ms}ms"
     )
+
+
+def card(data, no_color):
+    console = Console(
+        no_color=no_color,
+        color_system=None if no_color else "auto",
+        markup=False,
+        highlight=False,
+    )
+    result = data.get("command_result")
+    if "diff" in data:
+        console.print("Environment · " + data["diff"]["verdict"], style="bold")
+        if result is None:
+            console.print("Command not rerun · " + data["original_command"])
+            return
+    if result["returncode"] == 0:
+        console.print("✓ Command passed · " + result["command"], style="green")
+        return
+    console.print(
+        f"✗ {result['command'][:160]} (exit {result['returncode']})", style="bold red"
+    )
+    error = result["stderr"] or result["stdout"] or "No output"
+    error = re.split(r"(?=\b[A-Za-z]+(?:Error|Exception):)", error)[-1]
+    console.print("  " + error[:180])
+    console.print("Root cause · " + data["root_cause"], style="bold")
+    for ok, line in data["evidence"][:7]:
+        console.print(
+            "  " + ("· " if ok is None else "✓ " if ok else "✗ ") + line,
+            style="green" if ok else "red" if ok is False else None,
+        )
+    fix = data["fix"]
+    if fix:
+        console.print(f"Fix · {fix['scope']} / {fix['risk_level']}", style="bold cyan")
+        console.print("  " + fix["condition"])
+        for cmd in fix["commands"]:
+            console.print("  " + cmd, soft_wrap=True)
+        if fix.get("modifies_environment"):
+            console.print("  Rollback · " + " ".join(fix["rollback"]))
+    console.print(data.get("cache_error", "Verify · whyfail verify"), style="bold")

@@ -1,5 +1,8 @@
 import locale
 import subprocess
+from dataclasses import dataclass
+
+from whyfail.utils.redaction import clean
 
 
 def decode(data):
@@ -13,7 +16,14 @@ def decode(data):
     return data.decode("utf-8", errors="replace")
 
 
-def run(*args, timeout=5):
+@dataclass(frozen=True)
+class ProcessResult:
+    returncode: int
+    stdout: str
+    stderr: str = ""
+
+
+def run_result(*args, timeout=5, env=None) -> ProcessResult:
     try:
         p = subprocess.run(
             list(args),
@@ -21,11 +31,25 @@ def run(*args, timeout=5):
             timeout=timeout,
             shell=False,
             stdin=subprocess.DEVNULL,
+            env=env,
         )
-        return p.returncode, decode(p.stdout).strip()
+        return ProcessResult(
+            p.returncode,
+            decode(p.stdout or b"").strip(),
+            clean(decode(p.stderr or b"").strip(), keep_tail=True),
+        )
     except FileNotFoundError:
-        return 127, ""
-    except subprocess.TimeoutExpired:
-        return 124, ""
-    except (OSError, ValueError):
-        return 126, ""
+        return ProcessResult(127, "", "Command not found")
+    except subprocess.TimeoutExpired as exc:
+        return ProcessResult(
+            124,
+            decode(exc.stdout or b"").strip(),
+            clean(decode(exc.stderr or b"").strip(), keep_tail=True) or "Timed out",
+        )
+    except (OSError, ValueError) as exc:
+        return ProcessResult(126, "", clean(str(exc)))
+
+
+def run(*args, timeout=5):
+    p = run_result(*args, timeout=timeout)
+    return p.returncode, p.stdout

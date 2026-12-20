@@ -164,3 +164,184 @@ def test_no_home_directory(ctx):
     with patch("pathlib.Path.home", side_effect=RuntimeError):
         assert clean(r"C:\Users\Alice\project") == r"~\project"
         assert resolve(R("env.pip", "WARN", "", {}, "ENV_PIP_MISMATCH"), ctx).commands
+
+
+@pytest.mark.parametrize(
+    "home,path",
+    [
+        (r"C:\Users\Alice", r"c:\users\alice\proj"),
+        (r"C:\Users\Alice", "C:/users/alice/proj"),
+        ("/Users/Alice", "/users/alice/proj"),
+    ],
+)
+def test_home_boundary(home, path):
+    with patch("whyfail.utils.redaction.home_directory", return_value=home):
+        assert clean(path) == "~" + path[-5:]
+        assert clean(home + "X") == home + "X"
+
+
+def test_controls_and_credentials():
+    assert clean("/tmp/my token app/python") == "/tmp/my token app/python"
+    for s in [
+        "ghp_hidden",
+        "Bearer hidden",
+        "secret=hidden",
+        "git+ssh://me:hidden@repo",
+        "Authorization: Basic hidden",
+        "github_pat_hidden",
+        "hf_hidden",
+        "sk-hidden",
+    ]:
+        assert "hidden" not in clean(s)
+    assert clean("\u202e\x90" + "X" * 5000) == "  " + "X" * 4094 + "... [truncated]"
+
+
+def test_terminal_fix_clean(ctx, capsys):
+    from whyfail.renderers.terminal import render
+
+    with patch.dict(
+        REGISTRY,
+        {"env.a": lambda c: [R("env.a", "WARN", "x", {}, "ENV_PIP_MISMATCH")]},
+        clear=True,
+    ):
+        report = run("env", ctx)
+    report.results[0].remediation.commands = [
+        '"$HOME" %USERPROFILE% \u202e token=hidden'
+    ]
+    render(report, False, True)
+    output = capsys.readouterr().out
+    assert (
+        "hidden" not in output and "\u202e" not in output and "%USERPROFILE%" in output
+    )
+
+
+def test_error_message(ctx):
+    def fail(ctx):
+        raise ValueError("secret=test " + "a" * 300)
+
+    with patch.dict(REGISTRY, {"env.bad": fail}, clear=True):
+        d = run("env", ctx).results[0].details
+    assert (
+        d["error_type"] == "ValueError"
+        and "test" not in d["error_message"]
+        and len(d["error_message"]) == 200
+    )
+
+
+def test_baseline(ctx):
+    ctx.os_name = "Darwin"
+    rows = [
+        R(
+            "env.python",
+            "PASS",
+            "",
+            {"interpreter": {"version": "3.12", "arch": "arm64"}},
+        ),
+        R("env.virtual", "INFO", "", {"venv": True, "uv_venv": True}),
+        R("env.pip", "PASS", "", {"target_has_pip": True}),
+        R("env.apple", "INFO", "", {"apple_silicon": True}),
+        R("env.nvidia", "SKIP", ""),
+        R("env.torch", "SKIP", ""),
+    ]
+    with patch.dict(REGISTRY, {"env.python": lambda c: rows}, clear=True):
+        data = json.loads(serialize(run("env", ctx), True))
+    b = data["baseline"]
+    assert (
+        b["python"]["version"] == "3.12"
+        and b["python"]["kind"] == "venv"
+        and b["python"]["target_has_pip"]
+        and b["accelerator"]["apple_silicon"]
+    )
+    assert [r["check_id"] for r in data["results"]] == ["env.torch"]
+
+
+def test_cluster(ctx):
+    from whyfail.config import ENDPOINTS
+
+    rows = [
+        R(
+            "net.endpoint." + h,
+            "INFO",
+            h,
+            dict(
+                route="proxy",
+                proxy_key="https",
+                direct={"ok": True},
+                proxy=dict(ok=False, stage="proxy_handshake", error="PermissionError"),
+            ),
+        )
+        for h in ENDPOINTS
+    ]
+    with patch.dict(REGISTRY, {"net.endpoint": lambda c: rows}, clear=True):
+        report = run("net", ctx)
+    plain = json.dumps(json.loads(serialize(report)), separators=(",", ":"))
+    compact = serialize(report, True)
+    data = json.loads(compact)
+    assert (
+        len(data["ai"]["priority"]) == 1
+        and len(next(iter(data["ai"]["grouped_findings"].values()))) == 5
+    )
+    assert (
+        len(compact) < len(plain) * 0.65
+        and len(data["baseline"]["network"]["direct_reachable"]) == 5
+    )
+
+
+@pytest.mark.parametrize("shell", ["posix", "fish", "powershell", "cmd"])
+def test_all_fixes(shell, ctx):
+    import re
+    import shlex
+    from pathlib import Path
+
+    from whyfail.remediation.catalog import resolve
+
+    ctx.shell = shell
+    ctx.dns = "9.9.9.9"
+    ctx.python = (
+        "C:/开发 项目/python.exe"
+        if shell in ("cmd", "powershell")
+        else "/开发 项目/python"
+    )
+    ctx.env = {"HTTPS_PROXY": "localhost:123"}
+    codes = set()
+    for path in Path(resolve.__code__.co_filename).parents[1].rglob("*.py"):
+        codes.update(
+            re.findall(
+                r'"((?:NET|GPU|ENV|CHECK)_[A-Z_]+)"', path.read_text(encoding="utf8")
+            )
+        )
+    assert "GPU_CUDA_ARCH_UNSUPPORTED" in codes
+    for code in codes:
+        for key in ("net.proxy.git", "net.proxy.https"):
+            fix = resolve(R(key, "FAIL", "", {}, code), ctx)
+            assert fix.commands and fix.rollback and shell in fix.verify
+            assert fix.requires_approval == fix.modifies_environment
+            if code.startswith("NET"):
+                assert ctx.dns in fix.verify
+            for cmd in [*fix.commands, fix.verify]:
+                assert all(
+                    x not in cmd
+                    for x in (
+                        "semiconductor007/Whyfail",
+                        "--insecure",
+                        " -k ",
+                        "sslVerify false",
+                    )
+                )
+                if shell == "posix":
+                    assert shlex.split(cmd)
+                if shell == "powershell":
+                    assert '--noproxy ""' not in cmd
+
+
+def test_long_path_and_bidi():
+    text = (
+        "/Users/a/my token app/venv/bin/python ghp_1234567890abcdef\u202e" + "x" * 10000
+    )
+    result = clean(text)
+    assert (
+        "my token app" in result
+        and "ghp_" not in result
+        and "\u202e" not in result
+        and result.endswith("[truncated]")
+    )

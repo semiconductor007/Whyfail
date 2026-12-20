@@ -1,39 +1,80 @@
 import json
 import os
 import platform
+import re
 import shutil
 from pathlib import Path
 
 from whyfail.core.models import CheckResult as R
-from whyfail.probes.process import run
+from whyfail.probes.process import ProcessResult, run, run_result
 
-SCRIPT = """import sys,platform,json,importlib.util
+PREFIX = "__WHYFAIL_JSON__:"
+PRELUDE = """import sys,os
+sys.path[:]=[p for p in sys.path if p not in ('','.') and os.path.normcase(os.path.abspath(p))!=os.path.normcase(os.getcwd())]
+"""
+SCRIPT = (
+    PRELUDE
+    + """import platform,json,importlib.util
 pip=importlib.util.find_spec('pip')
-print(json.dumps(dict(executable=sys.executable,prefix=sys.prefix,base=sys.base_prefix,arch=platform.machine(),version=platform.python_version(),pip=pip.origin if pip else None)))"""
+print('__WHYFAIL_JSON__:'+json.dumps(dict(executable=sys.executable,prefix=sys.prefix,base=sys.base_prefix,arch=platform.machine(),version=platform.python_version(),pip=pip.origin if pip else None)))"""
+)
+
+
+def pip_identity(text):
+    match = re.search(r" from (.+) \(python ([^)]+)\)", text)
+    if match:
+        return Path(match[1]).resolve(), match[2]
+    return os.path.normcase(text)
 
 
 def check(ctx):
     py = ctx.python
-    pip = shutil.which("pip") or shutil.which("pip3")
+    pip = shutil.which("pip", path=ctx.env.get("PATH")) or shutil.which(
+        "pip3", path=ctx.env.get("PATH")
+    )
     data = {
-        "python": shutil.which("python"),
-        "python3": shutil.which("python3"),
+        "python": shutil.which("python", path=ctx.env.get("PATH")),
+        "python3": shutil.which("python3", path=ctx.env.get("PATH")),
         "pip": pip,
         "target": py,
     }
-    code, out = run(py, "-c", SCRIPT) if py else (127, "")
-    if code:
+    rows = []
+    if ctx.broken_venvs:
+        rows.append(
+            R(
+                "env.broken",
+                "WARN",
+                "Broken virtual environment",
+                {"environments": ctx.broken_venvs},
+                "ENV_VENV_BROKEN",
+            )
+        )
+    result = run_result(py, "-c", SCRIPT) if py else ProcessResult(127, "")
+    try:
+        payload = next(
+            line[len(PREFIX) :]
+            for line in reversed(result.stdout.splitlines())
+            if line.startswith(PREFIX)
+        )
+        info = json.loads(payload)
+        if (
+            result.returncode
+            or not isinstance(info, dict)
+            or not {"prefix", "base", "version", "arch", "pip"} <= info.keys()
+        ):
+            raise ValueError
+    except (ValueError, StopIteration):
         return [
+            *rows,
             R(
                 "env.python",
                 "FAIL",
-                "Target Python unavailable",
-                dict(data, returncode=code),
+                "Target Python unavailable or invalid probe output",
+                dict(data, returncode=result.returncode, stderr=result.stderr[:300]),
                 "ENV_PYTHON_NOT_FOUND",
-            )
+            ),
         ]
-    info = json.loads(out.splitlines()[-1])
-    rows = [R("env.python", "PASS", info["version"], dict(data, interpreter=info))]
+    rows.append(R("env.python", "PASS", info["version"], dict(data, interpreter=info)))
     prefix = Path(info["prefix"])
     active = {
         k: ctx.env[k]
@@ -44,10 +85,13 @@ def check(ctx):
     if project:
         active["project"] = str(Path(".venv").absolute())
     conflict = any(Path(p).resolve() != prefix.resolve() for p in active.values())
-    uv = bool(Path("uv.lock").exists() or ctx.env.get("UV_PROJECT_ENVIRONMENT"))
+    uv_project = bool(Path("uv.lock").exists() or ctx.env.get("UV_PROJECT_ENVIRONMENT"))
     cfg = prefix / "pyvenv.cfg"
-    if cfg.is_file():
-        uv |= "uv =" in cfg.read_text(errors="replace")
+    uv_venv = cfg.is_file() and bool(
+        re.search(r"(?m)^uv\s*=", cfg.read_text(errors="replace"))
+    )
+    uv = uv_project or uv_venv
+    uv_available = bool(shutil.which("uv", path=ctx.env.get("PATH")))
     rows.append(
         R(
             "env.virtual",
@@ -58,6 +102,8 @@ def check(ctx):
                 venv=info["prefix"] != info["base"],
                 conda=(prefix / "conda-meta").exists(),
                 uv=uv,
+                uv_project=uv_project,
+                uv_venv=uv_venv,
             ),
             "ENV_VENV_MISMATCH" if conflict else None,
             ["env.python"],
@@ -65,9 +111,11 @@ def check(ctx):
     )
     pc, ver = run(pip, "--version") if pip else (127, "")
     tc, tver = run(py, "-m", "pip", "--version") if info["pip"] else (127, "")
-    mismatch = not pc and (tc or os.path.normcase(ver) != os.path.normcase(tver))
+    mismatch = not pc and (tc or pip_identity(ver) != pip_identity(tver))
     status, issue, msg = "PASS", None, "pip matches target"
-    if mismatch:
+    if uv_venv and not info["pip"] and uv_available:
+        status, msg = "INFO", "uv-managed pip-free venv (use uv instead of PATH pip)"
+    elif mismatch:
         status, issue, msg = (
             "WARN",
             "ENV_PIP_MISMATCH",
@@ -85,7 +133,9 @@ def check(ctx):
                 "target_pip": tver,
                 "target_has_pip": tc == 0,
                 "uv": uv,
-                "uv_available": bool(shutil.which("uv")),
+                "uv_available": uv_available,
+                "uv_venv": uv_venv,
+                "uv_project": uv_project,
             },
             issue,
             ["env.python"],

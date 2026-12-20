@@ -3,9 +3,58 @@ import ipaddress
 import socket
 import ssl
 import time
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
+from threading import Thread
 from urllib.parse import unquote, urlsplit
 
 from .dns import read_exact
+
+
+def remaining(deadline):
+    left = deadline - time.perf_counter()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+def bounded_call(deadline, fn, *args):
+    # getaddrinfo and multi-address connect may outlive a socket timeout.
+    result = Future()
+
+    def worker():
+        try:
+            value = fn(*args)
+        except Exception as exc:
+            result.set_exception(exc)
+        else:
+            result.set_result(value)
+
+    Thread(target=worker, daemon=True).start()
+    try:
+        return result.result(timeout=remaining(deadline))
+    except (TimeoutError, FutureTimeout):
+
+        def close_late(f):
+            if f.exception() is None and isinstance(f.result(), socket.SocketType):
+                f.result().close()
+
+        result.add_done_callback(close_late)
+        raise TimeoutError from None
+
+
+class TimedStream:
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def recv(self, n):
+        self.sock.settimeout(remaining(self.deadline))
+        return self.sock.recv(n)
+
+    def sendall(self, data):
+        self.sock.settimeout(remaining(self.deadline))
+        self.sock.sendall(data)
 
 
 def parse(value):
@@ -30,18 +79,25 @@ def port(p):
 def socks(s, p, host):
     user = unquote(p.username or "").encode()
     password = unquote(p.password or "").encode()
-    method = 2 if user else 0
+    if max(len(user), len(password)) > 255:
+        raise ValueError
+    method = 2 if p.username is not None or p.password is not None else 0
     s.sendall(bytes([5, 1, method]))
     if read_exact(s, 2) != bytes([5, method]):
         raise PermissionError
-    if user:
+    if method:
         s.sendall(bytes([1, len(user)]) + user + bytes([len(password)]) + password)
         if read_exact(s, 2) != b"\x01\x00":
             raise PermissionError
     if p.scheme == "socks5h":
         addr = bytes([3, len(host)]) + host.encode()
     else:
-        ip = ipaddress.ip_address(socket.getaddrinfo(host, 443)[0][4][0])
+        lookup = (
+            bounded_call(s.deadline, socket.getaddrinfo, host, 443)
+            if isinstance(s, TimedStream)
+            else socket.getaddrinfo(host, 443)
+        )
+        ip = ipaddress.ip_address(lookup[0][4][0])
         addr = bytes([1 if ip.version == 4 else 4]) + ip.packed
     s.sendall(b"\x05\x01\x00" + addr + b"\x01\xbb")
     reply = read_exact(s, 4)
@@ -62,8 +118,8 @@ def tunnel(s, p, host):
     if p.scheme.startswith("socks"):
         return socks(s, p, host)
     auth = ""
-    if p.username:
-        raw = unquote(p.username) + ":" + unquote(p.password or "")
+    if p.username is not None or p.password is not None:
+        raw = unquote(p.username or "") + ":" + unquote(p.password or "")
         auth = (
             "Proxy-Authorization: Basic "
             + base64.b64encode(raw.encode()).decode()
@@ -71,14 +127,17 @@ def tunnel(s, p, host):
         )
     s.sendall(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n{auth}\r\n".encode())
     buf = bytearray()
-    while not buf.endswith(b"\r\n\r\n"):
-        buf.extend(read_exact(s, 1))
+    while b"\r\n\r\n" not in buf and b"\n\n" not in buf:
+        block = s.recv(4096)
+        if not block:
+            raise EOFError
+        buf.extend(block)
         if len(buf) > 16384:
             raise ValueError
     code = status(buf)
     if code == 407:
         raise PermissionError
-    if code != 200:
+    if not 200 <= code < 300:
         raise ConnectionError(code)
 
 
@@ -93,6 +152,10 @@ def request(s, host, details):
         while True:
             try:
                 return fn(*args)
+            except ssl.SSLWantWriteError:
+                if isinstance(s, TimedStream):
+                    remaining(s.deadline)
+                continue
             except ssl.SSLWantReadError:
                 pass
             finally:
@@ -114,23 +177,45 @@ def request(s, host, details):
     )
     exchange(
         tls.write,
-        f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: whyfail\r\nConnection: close\r\n\r\n".encode(),
+        f"HEAD {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: whyfail\r\nConnection: close\r\n\r\n".encode(),
     )
+    return read_response(lambda n: exchange(tls.read, n), details)
+
+
+def read_response(read, details):
     buf = b""
-    while b"\n" not in buf:
-        data = exchange(tls.read, 4096)
-        if not data or len(buf) > 8192:
-            raise ValueError
+    while len(buf) < 4096 and b"\r\n\r\n" not in buf and b"\n\n" not in buf:
+        data = read(4096 - len(buf))
+        if not data:
+            break
         buf += data
-    return status(buf.splitlines()[0])
+    lines = buf.splitlines()
+    if not lines:
+        raise EOFError
+    allowed = {
+        b"x-ratelimit-remaining": "ratelimit_remaining",
+        b"retry-after": "retry_after",
+    }
+    for line in lines[1:]:
+        if not line:
+            break
+        name, _, value = line.partition(b":")
+        key = allowed.get(name.lower())
+        if key and value.strip().isdigit() and len(value.strip()) <= 12:
+            details[key] = int(value)
+    return status(lines[0])
 
 
 def probe(host, proxy, timeout):
     start = time.perf_counter()
+    deadline = start + timeout
     d = {"stage": "tcp", "ok": False}
     try:
         address = (proxy.hostname, port(proxy)) if proxy else (host, 443)
-        with socket.create_connection(address, timeout) as raw:
+        with bounded_call(
+            deadline, socket.create_connection, address, remaining(deadline)
+        ) as raw:
+            raw.settimeout(remaining(deadline))
             s = raw
             if host and proxy and proxy.scheme == "https":
                 d["stage"] = "proxy_tls"
@@ -138,6 +223,7 @@ def probe(host, proxy, timeout):
                     raw, server_hostname=proxy.hostname
                 )
             with s:
+                s = TimedStream(s, deadline)
                 if host and proxy:
                     d["stage"] = "proxy_handshake"
                     tunnel(s, proxy, host)
@@ -151,6 +237,8 @@ def probe(host, proxy, timeout):
                 else:
                     d["ok"] = True
     except (OSError, EOFError, ValueError, KeyError) as e:
+        if isinstance(e, ssl.SSLError):
+            d["ssl_reason"] = getattr(e, "reason", None)
         d["error"] = type(e).__name__
         if type(e) is ConnectionError and e.args:
             d["proxy_status"] = e.args[0]
