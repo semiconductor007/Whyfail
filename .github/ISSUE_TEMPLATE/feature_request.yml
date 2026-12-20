@@ -1,0 +1,13 @@
+name: Suggest a check
+description: Describe a developer environment failure
+body:
+  - type: textarea
+    id: symptom
+    attributes:
+      label: What failed and what evidence distinguished the cause?
+    validations:
+      required: true
+  - type: textarea
+    id: fix
+    attributes:
+      label: Which reversible fix worked and how did you verify it?

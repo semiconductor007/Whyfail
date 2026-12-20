@@ -1,0 +1,15 @@
+name: Bug report
+description: Report a crash or incorrect diagnosis
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: OS, Whyfail version, command, expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Reviewed evidence
+      description: Paste a minimal excerpt from --ai. Remove tokens, usernames, private paths and internal hosts.
+      render: json
